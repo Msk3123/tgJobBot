@@ -82,6 +82,30 @@ public sealed class MenuHandler(
         await ui.ShowAsync(ctx, sb.ToString(), MainMenu(Count(VacancyStatus.New), Count(VacancyStatus.Replied), settings.DigestEnabled), ct);
     }
 
+    /// <summary>/market: saves Djinni's junior .NET, C# and AI jobs with descriptions to data/market for analysis.</summary>
+    public async Task StartMarketSnapshotAsync(ChatContext ctx, CancellationToken ct)
+    {
+        if (!djinniMcp.IsConfigured)
+        {
+            await ui.SendAsync(ctx, "Djinni MCP не підключено: спершу scripts/connect-djinni-mcp.ps1.", null, ct);
+            return;
+        }
+
+        if (jobs.IsRunning(ctx.ChatId, "market"))
+        {
+            await ui.SendAsync(ctx, "Вже збираю, зачекай.", null, ct);
+            return;
+        }
+
+        var progress = await ui.StartProgressAsync(ctx, "⏳ Збираю вакансії з Djinni для аналізу ринку…", ct);
+        jobs.TryStart(ctx.ChatId, "market", async jobCt =>
+        {
+            var result = await market.RunAsync(Path.Combine(paths.Data, "market"), text => progress.UpdateAsync("⏳ " + text, jobCt), jobCt);
+            var totals = string.Join("\n", result.Totals.Select(t => $"• {t.Key}: {t.Value?.ToString() ?? "?"}"));
+            await progress.CompleteAsync($"✅ Зібрав {result.Jobs} вакансій з описами.\n\nВсього на Djinni:\n{totals}", Rows(BackToMenu), jobCt);
+        });
+    }
+
     public async Task<string?> StartSyncAsync(ChatContext ctx, CancellationToken ct)
     {
         if (jobs.IsRunning(ctx.ChatId, "sync"))
