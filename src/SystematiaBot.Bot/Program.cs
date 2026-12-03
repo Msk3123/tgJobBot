@@ -62,6 +62,7 @@ try
     builder.Services.AddSingleton<UserStateStore>();
     builder.Services.AddSingleton<ErrorTracker>();
     builder.Services.AddSingleton<BackgroundJobRunner>();
+    builder.Services.AddSingleton<PendingApplications>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<BackgroundJobRunner>());
     builder.Services.AddSingleton<JobNotifier>();
     builder.Services.AddSingleton<SyncCoordinator>();

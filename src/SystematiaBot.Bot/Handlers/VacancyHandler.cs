@@ -18,6 +18,8 @@ public sealed class VacancyHandler(
     IMailEventRepository mailEvents,
     IUserSettingsRepository settingsRepository,
     IEnumerable<IJobApplicant> applicants,
+    IDjinniBoard board,
+    PendingApplications pending,
     IClock clock) : ICallbackHandler
 {
     private const int PageSize = 8;
@@ -55,8 +57,16 @@ public sealed class VacancyHandler(
                 return await StartRescoreAsync(ctx, vacancy.Id, ct);
             case "cv":
                 return await StartCvAsync(ctx, vacancy, ct);
+            case "apply" when board.IsConfigured && IDjinniBoard.JobIdOf(vacancy) is { } jobId:
+                return await StartPrepareAsync(ctx, vacancy, jobId, ct);
             case "apply":
                 return await StartApplyAsync(ctx, vacancy, ct);
+            case "applyok":
+                return await StartConfirmedApplyAsync(ctx, vacancy, ct);
+            case "applyno":
+                pending.Drop(vacancy.Id);
+                await ui.ShowAsync(ctx, JobViews.Card(vacancy), JobViews.CardKeyboard(vacancy), ct);
+                return "Скасовано, нічого не надіслано";
             case "fu" when vacancy.FollowUpDraft is not null:
                 await ui.ShowAsync(ctx, JobViews.FollowUpView(vacancy), JobViews.FollowUpDraftKeyboard(vacancy, await mailEvents.GetInboxUrlAsync(vacancy.Id, ct)), ct);
                 return null;
@@ -296,37 +306,12 @@ public sealed class VacancyHandler(
             if (await repo.GetAsync(vacancyId, jobCt) is not { Draft: { } draft } current)
                 return;
 
-            ApplyAttachment? attachment = null;
-            if (baseCv is not null)
-            {
-                TailoredCv tailored;
-                try
-                {
-                    tailored = await sp.GetRequiredService<CvTailor>().TailorAsync(baseCv, profile, current, jobCt);
-                }
-                catch (LlmUnavailableException)
-                {
-                    tailored = new TailoredCv(baseCv.Clone(), [], false);
-                }
-
-                attachment = new ApplyAttachment(CvHandler.FileName(baseCv.Name, current.Company), sp.GetRequiredService<ICvRenderer>().Render(tailored.Cv));
+            var attachment = await TailorCvAsync(sp, baseCv, profile, current, jobCt);
+            if (attachment is not null)
                 await progress.UpdateAsync("⏳ Надсилаю відгук на Djinni…", jobCt, force: true);
-            }
 
             var result = await applicant.ApplyAsync(current, draft, attachment, jobCt);
-            var now = sp.GetRequiredService<IClock>().UtcNow;
-            switch (result.Outcome)
-            {
-                case ApplyOutcome.Applied or ApplyOutcome.AlreadyApplied:
-                    current.Status = VacancyStatus.Applied;
-                    current.AppliedAt ??= now;
-                    break;
-                case ApplyOutcome.NotAvailable:
-                    current.IsInactive = true;
-                    break;
-            }
-
-            current.UpdatedAt = now;
+            Record(current, result, sp.GetRequiredService<IClock>().UtcNow);
             await repo.SaveChangesAsync(jobCt);
 
             var sentCv = result.Outcome == ApplyOutcome.Applied && attachment is not null;
@@ -335,6 +320,155 @@ public sealed class VacancyHandler(
                 await ui.SendDocumentAsync(ctx.ChatId, attachment!.Content, attachment.FileName, "📎 Це CV пішло разом з відгуком.", null, jobCt);
         });
         return null;
+    }
+
+    /// <summary>
+    /// Step 1 of applying through Djinni's assistant API: asks Djinni what this job needs (blockers, screening questions),
+    /// drafts the answers, tailors the CV and shows all of it. Nothing is sent until «✅ Подати».
+    /// </summary>
+    private async Task<string?> StartPrepareAsync(ChatContext ctx, Vacancy vacancy, long jobId, CancellationToken ct)
+    {
+        if (vacancy.Status is not (VacancyStatus.New or VacancyStatus.Drafted))
+            return "На цю вакансію ти вже подався";
+        if (string.IsNullOrWhiteSpace(vacancy.Draft))
+            return "Спершу напиши відгук: ✍️";
+        if (jobs.IsRunning(ctx.ChatId, "apply"))
+            return "Вже готую попередню подачу…";
+
+        var settings = await settingsRepository.GetOrCreateAsync(ctx.ChatId, ct);
+        var baseCv = string.IsNullOrWhiteSpace(settings.CvJson) ? null : CvData.TryParse(settings.CvJson, out _);
+        var profile = settings.Profile;
+        var vacancyId = vacancy.Id;
+        var progress = await ui.StartProgressAsync(ctx, "⏳ Перевіряю вакансію на Djinni…", ct);
+
+        jobs.TryStart(ctx.ChatId, "apply", async jobCt =>
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            var repo = sp.GetRequiredService<IVacancyRepository>();
+            if (await repo.GetAsync(vacancyId, jobCt) is not { Draft: { } draft } current)
+                return;
+
+            var job = await board.GetJobAsync(jobId, jobCt);
+            ApplyResult? stop = job switch
+            {
+                null => new ApplyResult(ApplyOutcome.Failed, Detail: "Djinni зараз не відповідає, спробуй за хвилину"),
+                { Found: false } => new ApplyResult(ApplyOutcome.NotAvailable, Detail: "вакансію закрито"),
+                { AlreadyApplied: true } => new ApplyResult(ApplyOutcome.AlreadyApplied),
+                { Blockers.Count: > 0 } => new ApplyResult(ApplyOutcome.NeedsManual, Detail: "Djinni не дає подати: " + string.Join("; ", job.Blockers)),
+                { RequiresCoverLetter: true } when draft.Trim().Length < 50 => new ApplyResult(ApplyOutcome.Rejected, Detail: "рекрутер хоче супровідний лист від 50 символів"),
+                _ => null
+            };
+
+            var answers = new ScreeningAnswers([], [], []);
+            if (stop is null && job!.ScreeningQuestions.Count > 0)
+            {
+                await progress.UpdateAsync($"⏳ Рекрутер додав питання ({job.ScreeningQuestions.Count}), готую відповіді з твого профілю…", jobCt, force: true);
+                ScreeningAnswers? drafted = null;
+                try
+                {
+                    drafted = string.IsNullOrWhiteSpace(profile)
+                        ? null
+                        : await sp.GetRequiredService<ScreeningAnswerer>().AnswerAsync(profile, current, job.ScreeningQuestions, jobCt);
+                }
+                catch (LlmUnavailableException)
+                {
+                }
+
+                if (drafted is null)
+                    stop = new ApplyResult(ApplyOutcome.NeedsManual, Detail: "не вийшло підготувати відповіді на питання рекрутера");
+                else
+                    answers = drafted;
+            }
+
+            if (stop is not null)
+            {
+                Record(current, stop, sp.GetRequiredService<IClock>().UtcNow);
+                await repo.SaveChangesAsync(jobCt);
+                await progress.CompleteAsync(JobViews.ApplyResultView(current, stop, false), JobViews.ApplyResultKeyboard(current, stop), jobCt);
+                return;
+            }
+
+            if (baseCv is not null)
+                await progress.UpdateAsync("⏳ Готую CV під вакансію…", jobCt, force: true);
+            var cv = await TailorCvAsync(sp, baseCv, profile, current, jobCt);
+            var now = sp.GetRequiredService<IClock>().UtcNow;
+            pending.Put(new PendingApplication(current.Id, jobId, draft, answers.Answers, cv, now));
+
+            await progress.CompleteAsync("📋 Подачу підготовлено — перевір нижче ↓", null, jobCt);
+            if (cv is not null)
+                await ui.SendDocumentAsync(ctx.ChatId, cv.Content, cv.FileName, "📎 Це CV піде разом з відгуком.", null, jobCt);
+            await ui.SendAsync(ctx, JobViews.ApplyConfirmView(current, job!, draft, answers, cv?.FileName), JobViews.ApplyConfirmKeyboard(current), jobCt);
+        });
+        return null;
+    }
+
+    /// <summary>Step 2: the owner tapped «✅ Подати» on the preview; exactly that letter, those answers and that CV go out.</summary>
+    private async Task<string?> StartConfirmedApplyAsync(ChatContext ctx, Vacancy vacancy, CancellationToken ct)
+    {
+        if (vacancy.Status is not (VacancyStatus.New or VacancyStatus.Drafted))
+        {
+            pending.Drop(vacancy.Id);
+            return "На цю вакансію ти вже подався";
+        }
+
+        if (jobs.IsRunning(ctx.ChatId, "apply"))
+            return "Вже подаю попередній відгук…";
+        if (pending.Take(vacancy.Id, clock.UtcNow) is not { } application)
+            return "Підготовка застаріла: натисни «📨 Подати на Djinni» ще раз";
+
+        var progress = await ui.StartProgressAsync(ctx, "⏳ Надсилаю відгук на Djinni…", ct);
+        jobs.TryStart(ctx.ChatId, "apply", async jobCt =>
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            var repo = sp.GetRequiredService<IVacancyRepository>();
+            if (await repo.GetAsync(application.VacancyId, jobCt) is not { } current)
+                return;
+
+            var result = await board.ApplyAsync(application.JobId, application.CoverLetter, application.Cv, application.Answers, jobCt);
+            Record(current, result, sp.GetRequiredService<IClock>().UtcNow);
+            await repo.SaveChangesAsync(jobCt);
+
+            var sentCv = result.Outcome == ApplyOutcome.Applied && application.Cv is not null;
+            await progress.CompleteAsync(JobViews.ApplyResultView(current, result, sentCv), JobViews.ApplyResultKeyboard(current, result), jobCt);
+        });
+        return null;
+    }
+
+    /// <summary>The CV for this vacancy: the owner's CV JSON with an id-only selection, rendered to PDF; null without a CV.</summary>
+    private static async Task<ApplyAttachment?> TailorCvAsync(IServiceProvider sp, CvData? baseCv, string? profile, Vacancy vacancy, CancellationToken ct)
+    {
+        if (baseCv is null)
+            return null;
+
+        TailoredCv tailored;
+        try
+        {
+            tailored = await sp.GetRequiredService<CvTailor>().TailorAsync(baseCv, profile, vacancy, ct);
+        }
+        catch (LlmUnavailableException)
+        {
+            tailored = new TailoredCv(baseCv.Clone(), [], false);
+        }
+
+        return new ApplyAttachment(CvHandler.FileName(baseCv.Name, vacancy.Company), sp.GetRequiredService<ICvRenderer>().Render(tailored.Cv));
+    }
+
+    private static void Record(Vacancy vacancy, ApplyResult result, DateTimeOffset now)
+    {
+        switch (result.Outcome)
+        {
+            case ApplyOutcome.Applied or ApplyOutcome.AlreadyApplied:
+                vacancy.Status = VacancyStatus.Applied;
+                vacancy.AppliedAt ??= now;
+                break;
+            case ApplyOutcome.NotAvailable:
+                vacancy.IsInactive = true;
+                break;
+        }
+
+        vacancy.UpdatedAt = now;
     }
 
     private async Task<string?> StartFollowUpAsync(ChatContext ctx, int vacancyId, CancellationToken ct)

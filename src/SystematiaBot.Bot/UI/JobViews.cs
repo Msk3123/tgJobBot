@@ -176,7 +176,7 @@ public static class JobViews
             sb.AppendLine().AppendLine($"⚠️ У тексті є навички, яких немає в профілі: <b>{Escape(string.Join(", ", warnings))}</b>. Прибери або перевір перед відправкою.");
 
         sb.AppendLine().Append(CanAutoApply(v)
-            ? "📨 «Подати на Djinni» — бот сам надішле цей текст і CV під цю вакансію від твого імені. Перечитай текст перед тим, як тиснути."
+            ? "📨 «Подати на Djinni» — бот підготує CV під цю вакансію (і відповіді на питання рекрутера, якщо вони є), покаже все це і надішле від твого імені тільки після «✅ Подати»."
             : "Як подати: торкнись тексту, щоб скопіювати → «🔗 Відкрити вакансію» → «Відгукнутися» → встав → надішли. Потім натисни «✅ Я подався».");
         return sb.ToString();
     }
@@ -222,16 +222,76 @@ public static class JobViews
         return result.Outcome switch
         {
             ApplyOutcome.Applied => $"✅ <b>Відгук надіслано</b>: {Escape(v.Title)}{company}\n" +
-                                    (cvAttached ? "📎 Разом з CV під цю вакансію (копія нижче).\n" : "📎 З CV з твого профілю на Djinni.\n") +
+                                    (cvAttached ? "📎 Разом з CV під цю вакансію.\n" : "📎 З CV з твого профілю на Djinni.\n") +
                                     $"Статус: {StatusLabel(VacancyStatus.Applied)}. Якщо за кілька днів тиша, нагадаю про follow-up.",
             ApplyOutcome.AlreadyApplied => $"ℹ️ Ти вже відгукувався на «{Escape(v.Title)}»{company}. Позначив як подано.",
             ApplyOutcome.NotAvailable => $"🚫 Подати не вийшло: {Escape(result.Detail ?? "вакансія неактивна")}.",
+            ApplyOutcome.SessionExpired when result.Detail is { } why => $"🔑 <b>Доступ бота до Djinni закінчився</b>, відгук не надіслано.\n\n{Escape(why)}\nПоки що можна вручну: текст — у «📄 Чернетка».",
             ApplyOutcome.SessionExpired => "🔑 <b>Сесія Djinni закінчилась</b>, відгук не надіслано.\n\nОнови її: <code>./scripts/connect-djinni.ps1</code>. Поки що можна вручну: текст — у «📄 Чернетка».",
             ApplyOutcome.Rejected => $"⚠️ <b>Djinni не прийняв відгук</b>: {Escape(result.Detail ?? "помилка у формі")}\n\nСпробуй вручну: «🔗 Відкрити вакансію».",
             ApplyOutcome.NeedsManual => $"✋ <b>Тут треба руками</b>: {Escape(result.Detail ?? "форма відгуку нестандартна")}.\n\nТекст відгуку — у «📄 Чернетка». Подайся на сайті й натисни «✅ Я подався сам».",
             _ => $"⚠️ <b>Не вдалося подати</b>: {Escape(result.Detail ?? "невідома помилка")}\n\nНічого не надіслано повторно. Перевір чати на Djinni або подайся вручну."
         };
     }
+
+    /// <summary>
+    /// The last stop before an application leaves: the full letter, every screening answer and the CV file name
+    /// (Djinni's own rule for assistants, and ours: nothing unseen goes to a recruiter).
+    /// </summary>
+    public static string ApplyConfirmView(Vacancy v, DjinniJob job, string letter, ScreeningAnswers answers, string? cvFileName)
+    {
+        // Telegram caps a message at 4096 characters: long free-text answers are shortened in the preview only.
+        var view = BuildApplyConfirm(v, job, letter, answers, cvFileName, answerMax: 700);
+        return view.Length <= 4000 ? view : BuildApplyConfirm(v, job, letter, answers, cvFileName, answerMax: 160);
+    }
+
+    private static string BuildApplyConfirm(Vacancy v, DjinniJob job, string letter, ScreeningAnswers answers, string? cvFileName, int answerMax)
+    {
+        var sb = new StringBuilder("📨 <b>Перевір перед подачею</b>: ").Append(Escape(v.Title));
+        if (!string.IsNullOrWhiteSpace(v.Company))
+            sb.Append(" · ").Append(Escape(v.Company));
+        if (job.Applications is { } count)
+            sb.Append($"\n👥 Вже подались: {count}");
+        sb.AppendLine().AppendLine();
+
+        sb.AppendLine("✉️ <b>Супровідний лист</b>:");
+        sb.Append("<blockquote expandable>").Append(Escape(Truncate(letter, 2500))).AppendLine("</blockquote>");
+
+        if (job.ScreeningQuestions.Count > 0)
+        {
+            sb.AppendLine().AppendLine("❓ <b>Питання рекрутера і відповіді</b>:");
+            var n = 0;
+            var shortened = false;
+            foreach (var question in job.ScreeningQuestions)
+            {
+                var answer = answers.Answers.First(a => a.QuestionId == question.Id).Value;
+                var shown = question.Type == ScreeningAnswerType.YesNo ? (answer == "1" ? "Так" : "Ні") : Truncate(answer, answerMax);
+                shortened |= shown.Length < answer.Length && question.Type != ScreeningAnswerType.YesNo;
+                var flag = answers.Unsure.Contains(question.Id) ? " ⚠️" : "";
+                sb.Append($"{++n}. <i>{Escape(Truncate(question.Text, 300))}</i>\n→ <b>{Escape(shown)}</b>{flag}\n");
+            }
+
+            if (answers.Unsure.Count > 0)
+                sb.AppendLine("⚠️ — у профілі прямої відповіді немає, перечитай уважно.");
+            if (shortened)
+                sb.AppendLine("✂️ Довгі відповіді тут скорочені, рекрутер отримає їх повністю.");
+        }
+
+        if (answers.UngroundedSkills.Count > 0)
+            sb.AppendLine($"\n⚠️ У відповідях є навички, яких немає в профілі: <b>{Escape(string.Join(", ", answers.UngroundedSkills))}</b>.");
+
+        sb.AppendLine().AppendLine(cvFileName is null
+            ? "📎 CV: те, що стоїть за замовчуванням у профілі Djinni."
+            : $"📎 CV: <code>{Escape(cvFileName)}</code> (файл вище).");
+        sb.AppendLine().Append("Натисни «✅ Подати», і бот надішле саме це рекрутеру від твого імені. Підготовка діє 30 хв.");
+        return sb.ToString();
+    }
+
+    public static InlineKeyboardMarkup ApplyConfirmKeyboard(Vacancy v) => Rows(
+    [
+        [Btn("✅ Подати", Cb.ApplyConfirm(v.Id)), Btn("❌ Скасувати", Cb.ApplyCancel(v.Id))],
+        [Btn("📄 Змінити текст", Cb.Draft(v.Id)), Btn("✅ Я подався сам", Cb.SetStatus(v.Id, "ap"))]
+    ]);
 
     public static InlineKeyboardMarkup ApplyResultKeyboard(Vacancy v, ApplyResult result)
     {

@@ -79,6 +79,7 @@ public static class DependencyInjection
         services.AddSingleton<ICvRenderer, QuestPdfCvRenderer>();
         services.AddScoped<VacancyScorer>();
         services.AddScoped<DraftWriter>();
+        services.AddScoped<ScreeningAnswerer>();
         services.AddScoped<CvTailor>();
         services.AddScoped<VacancyIntake>();
         services.AddScoped<MailSyncService>();
@@ -102,6 +103,10 @@ public static class DependencyInjection
             Path.Combine(dataDirectory, "djinni-mcp.json"),
             sp.GetRequiredService<ILogger<DjinniMcpTokenStore>>()));
         services.AddSingleton<DjinniMcpClient>();
+        services.AddSingleton<IDjinniBoard, DjinniMcpBoard>();
+
+        // «Для мене» from Djinni's own matching, next to the RSS feeds; empty until the account is connected.
+        services.AddSingleton<IVacancyFeed, DjinniMcpFeed>();
         return services;
     }
 

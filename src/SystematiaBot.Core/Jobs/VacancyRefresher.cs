@@ -10,8 +10,8 @@ namespace SystematiaBot.Core.Jobs;
 public sealed record RefreshResult(int Checked, int Closed, int Stale, int Kept, int Failed);
 
 /// <summary>
-/// Clears the inbox of vacancies that are no longer real: closed Djinni postings are archived after checking their page,
-/// and postings from boards the bot must not or cannot open are archived once they are older than Jobs:StaleDays.
+/// Clears the inbox of vacancies that are no longer real: closed Djinni postings are archived after asking Djinni
+/// (its assistant API when connected, else the public page), and postings from boards the bot must not or cannot open are archived once they are older than Jobs:StaleDays.
 /// Archived means Status=Skipped with the reason in FilterReason, so "↩️ Повернути в нові" undoes it.
 /// </summary>
 public sealed class VacancyRefresher(
@@ -19,7 +19,8 @@ public sealed class VacancyRefresher(
     IVacancyPageFetcher pages,
     IClock clock,
     IOptions<JobOptions> options,
-    ILogger<VacancyRefresher> logger)
+    ILogger<VacancyRefresher> logger,
+    IDjinniBoard? board = null)
 {
     public static readonly VacancyStatus[] OpenStatuses = [VacancyStatus.New, VacancyStatus.Drafted];
     private const int MaxChecked = 300;
@@ -35,6 +36,33 @@ public sealed class VacancyRefresher(
 
         foreach (var vacancy in open)
         {
+            if (board is { IsConfigured: true } && IDjinniBoard.JobIdOf(vacancy) is { } jobId)
+            {
+                DjinniJob? job;
+                try
+                {
+                    job = await board.GetJobAsync(jobId, ct);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    logger.LogWarning("Refresh: Djinni job {JobId} failed: {Error}", jobId, ex.Message);
+                    job = null;
+                }
+
+                if (job is null)
+                    failed++;
+                else if (!job.Found)
+                {
+                    Archive(vacancy, ClosedReason, inactive: true);
+                    closed++;
+                }
+                else
+                    kept++;
+
+                await Task.Delay(Politeness, ct);
+                continue;
+            }
+
             if (vacancy.Source == DjinniMailParser.Source)
             {
                 VacancyPage? page;
