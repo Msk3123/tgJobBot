@@ -9,7 +9,7 @@ namespace SystematiaBot.Bot.Jobs;
 /// That file is the contract the next features are built against (no secrets in it), and the listing doubles as a
 /// health check for /status.
 /// </summary>
-public sealed class DjinniMcpProbe(DjinniMcpClient client, AppPaths paths, ILogger<DjinniMcpProbe> logger) : BackgroundService
+public sealed class DjinniMcpProbe(DjinniMcpClient client, DjinniMarketSnapshot market, AppPaths paths, ILogger<DjinniMcpProbe> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -26,6 +26,11 @@ public sealed class DjinniMcpProbe(DjinniMcpClient client, AppPaths paths, ILogg
                 stoppingToken);
             logger.LogInformation("Djinni MCP: {Count} tools: {Names}", tools.Count, string.Join(", ", tools.Select(t => t.Name)));
             await DumpSamplesOnceAsync(stoppingToken);
+
+            // The first market snapshot is taken on its own after connecting; later ones on /market.
+            var marketDir = Path.Combine(paths.Data, "market");
+            if (!Directory.Exists(marketDir))
+                await market.RunAsync(marketDir, null, stoppingToken);
         }
         catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
         {
