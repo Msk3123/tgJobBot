@@ -17,6 +17,9 @@ public class VacancyRefresherTests
     private VacancyRefresher Refresher() =>
         new(_repo, _pages, new FixedClock(), Options.Create(new JobOptions { StaleDays = 21 }), NullLogger<VacancyRefresher>.Instance);
 
+    private VacancyRefresher Refresher(IDjinniBoard? board) =>
+        new(_repo, _pages, new FixedClock(), Options.Create(new JobOptions { StaleDays = 21 }), NullLogger<VacancyRefresher>.Instance, board);
+
     private static Vacancy Make(string source, string id, DateTimeOffset? postedAt = null) => new()
     {
         Source = source,
@@ -114,6 +117,91 @@ public class VacancyRefresherTests
         var result = await Refresher().RefreshAsync(CancellationToken.None);
 
         result.ShouldBe(new RefreshResult(Checked: 3, Closed: 1, Stale: 1, Kept: 1, Failed: 0));
+    }
+
+    [Fact]
+    public async Task Configured_board_reporting_job_not_found_archives_it_without_fetching_the_page()
+    {
+        var vacancy = Make("djinni", "30");
+        _repo.Items.Add(vacancy);
+        var board = new FakeBoard { Configured = true };
+        board.Jobs[30] = DjinniJob.NotFound(30);
+
+        var result = await Refresher(board).RefreshAsync(CancellationToken.None);
+
+        vacancy.Status.ShouldBe(VacancyStatus.Skipped);
+        vacancy.FilterReason.ShouldBe(VacancyRefresher.ClosedReason);
+        vacancy.IsInactive.ShouldBeTrue();
+        result.ShouldBe(new RefreshResult(Checked: 1, Closed: 1, Stale: 0, Kept: 0, Failed: 0));
+        _pages.Requested.ShouldBeEmpty("the MCP board is asked instead of the page");
+    }
+
+    [Fact]
+    public async Task Configured_board_reporting_job_found_keeps_the_vacancy()
+    {
+        var vacancy = Make("djinni", "31");
+        _repo.Items.Add(vacancy);
+        var board = new FakeBoard { Configured = true };
+        board.Jobs[31] = new DjinniJob(31, Found: true);
+
+        var result = await Refresher(board).RefreshAsync(CancellationToken.None);
+
+        vacancy.Status.ShouldBe(VacancyStatus.New);
+        result.ShouldBe(new RefreshResult(1, 0, 0, 1, 0));
+        _pages.Requested.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Configured_board_returning_null_counts_as_failed_and_changes_nothing()
+    {
+        var vacancy = Make("djinni", "32");
+        _repo.Items.Add(vacancy);
+        var board = new FakeBoard { Configured = true };
+
+        var result = await Refresher(board).RefreshAsync(CancellationToken.None);
+
+        vacancy.Status.ShouldBe(VacancyStatus.New);
+        vacancy.FilterReason.ShouldBeNull();
+        vacancy.IsInactive.ShouldBeFalse();
+        result.ShouldBe(new RefreshResult(1, 0, 0, 0, 1));
+        _pages.Requested.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Unconfigured_board_falls_back_to_the_page_fetcher()
+    {
+        var vacancy = Make("djinni", "33");
+        _repo.Items.Add(vacancy);
+        _pages.Pages[vacancy.Url] = new VacancyPage("T", "C", "D", IsInactive: true);
+        var board = new FakeBoard { Configured = false };
+
+        var result = await Refresher(board).RefreshAsync(CancellationToken.None);
+
+        vacancy.Status.ShouldBe(VacancyStatus.Skipped);
+        vacancy.IsInactive.ShouldBeTrue();
+        result.ShouldBe(new RefreshResult(1, 1, 0, 0, 0));
+        _pages.Requested.ShouldBe([vacancy.Url]);
+        board.Requested.ShouldBeEmpty();
+    }
+
+    private sealed class FakeBoard : IDjinniBoard
+    {
+        public bool Configured { get; init; }
+        public Dictionary<long, DjinniJob> Jobs { get; } = [];
+        public List<long> Requested { get; } = [];
+
+        public bool IsConfigured => Configured;
+
+        public Task<DjinniJob?> GetJobAsync(long jobId, CancellationToken ct)
+        {
+            Requested.Add(jobId);
+            return Task.FromResult(Jobs.GetValueOrDefault(jobId));
+        }
+
+        public Task<IReadOnlyList<VacancyCandidate>> SearchForMeAsync(CancellationToken ct) => throw new NotImplementedException();
+
+        public Task<ApplyResult> ApplyAsync(long jobId, string coverLetter, ApplyAttachment? cv, IReadOnlyList<ScreeningAnswer> answers, CancellationToken ct) =>
+            throw new NotImplementedException();
     }
 
     private sealed class FixedClock : IClock
