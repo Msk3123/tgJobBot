@@ -132,6 +132,10 @@ static int FreePort()
 
 static void TryOpenBrowser(string url)
 {
+    // Set when the URL is opened some other way (another browser, another device): no window pops up.
+    if (Environment.GetEnvironmentVariable("JOBHUNTER_NO_BROWSER") is { Length: > 0 })
+        return;
+
     try
     {
         Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
