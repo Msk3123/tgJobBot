@@ -132,15 +132,35 @@ public sealed class DjinniMarketSnapshot(DjinniMcpClient client, ILogger<DjinniM
         return new MarketSnapshotResult(path, cards.Count, totals);
     }
 
-    /// <summary>The owner's own Djinni category (primary_keyword_cache in get_profile), the slug search_jobs expects.</summary>
+    /// <summary>The owner's own Djinni category (primary_keyword_cache in get_profile, e.g. ".NET"), the slug search_jobs expects.</summary>
     private async Task<string> OwnCategoryAsync(CancellationToken ct)
     {
         var profile = DjinniMcpBoard.Payload(await client.CallToolAsync("get_profile", [], ct));
-        return profile.ValueKind == JsonValueKind.Object
-               && profile.TryGetProperty("primary_keyword_cache", out var c)
-               && c.ValueKind == JsonValueKind.String
-               && !string.IsNullOrWhiteSpace(c.GetString())
-            ? c.GetString()!
-            : "dotnet";
+        return FindString(profile, "primary_keyword_cache") is { Length: > 0 } category ? category : ".NET";
+    }
+
+    /// <summary>First string property with this name anywhere in the tree (get_profile nests the candidate object).</summary>
+    public static string? FindString(JsonElement element, string name)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (property.Name == name && property.Value.ValueKind == JsonValueKind.String)
+                        return property.Value.GetString();
+                    if (FindString(property.Value, name) is { } nested)
+                        return nested;
+                }
+
+                return null;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                    if (FindString(item, name) is { } nested)
+                        return nested;
+                return null;
+            default:
+                return null;
+        }
     }
 }
