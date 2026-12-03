@@ -55,7 +55,8 @@ try
         .AddCoreServices()
         .AddPersistence(Path.Combine(paths.Data, "jobhunter.db"))
         .AddJobSearch(builder.Configuration)
-        .AddLlm(builder.Configuration, paths.Prompts);
+        .AddLlm(builder.Configuration, paths.Prompts)
+        .AddDjinniMcp(builder.Configuration, paths.Data);
 
     builder.Services.AddSingleton<BotUi>();
     builder.Services.AddSingleton<UserStateStore>();
@@ -79,6 +80,7 @@ try
 
     builder.Services.AddHostedService<BotWorker>();
     builder.Services.AddHostedService<MailPoller>();
+    builder.Services.AddHostedService<DjinniMcpProbe>();
 
     var host = builder.Build();
 

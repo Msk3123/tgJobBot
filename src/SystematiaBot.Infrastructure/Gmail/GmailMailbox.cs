@@ -62,7 +62,17 @@ public sealed partial class GmailMailbox(IHttpClientFactory httpFactory, IOption
             using var request = new HttpRequestMessage(HttpMethod.Get, Api + relativeUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-            using var response = await http.SendAsync(request, ct);
+            HttpResponseMessage response;
+            try
+            {
+                response = await http.SendAsync(request, ct);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+            {
+                throw new MailboxException($"Gmail не відповів: {ex.Message}", ex);
+            }
+
+            using var _ = response;
             if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 1)
                 continue;
             if (!response.IsSuccessStatusCode)

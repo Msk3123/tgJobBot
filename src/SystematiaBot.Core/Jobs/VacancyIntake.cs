@@ -87,6 +87,17 @@ public sealed class VacancyIntake(
                 vacancy.Status = VacancyStatus.New;
         }
 
+        if (applyPrefilter && vacancy.Status == VacancyStatus.New && vacancy.IsInactive)
+        {
+            // Alerts often arrive after the vacancy is already closed: no reason to score or show it.
+            vacancy.Status = VacancyStatus.Skipped;
+            vacancy.FilterReason = VacancyRefresher.ClosedReason;
+            vacancy.Notified = true;
+            vacancy.UpdatedAt = clock.UtcNow;
+            await vacancies.SaveChangesAsync(ct);
+            return;
+        }
+
         if (applyPrefilter && vacancy.Status == VacancyStatus.New)
         {
             var filter = VacancyPrefilter.Check(vacancy.Title, vacancy.Details, vacancy.ExperienceMonths, options.Value.MaxExperienceMonths);

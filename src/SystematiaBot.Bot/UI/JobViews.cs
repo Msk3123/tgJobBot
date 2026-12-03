@@ -90,7 +90,7 @@ public static class JobViews
         sb.AppendLine();
         if (v.FilterReason is not null)
         {
-            sb.AppendLine($"🚫 Автофільтр без LLM: {Escape(v.FilterReason)}");
+            sb.AppendLine($"🚫 В архіві: {Escape(v.FilterReason)}");
         }
         else if (v.FitScore is { } fit)
         {
@@ -126,14 +126,19 @@ public static class JobViews
         var rows = new List<InlineKeyboardButton[]>();
         switch (v.Status)
         {
+            // «✅ Я подався» is always there: some vacancies want screening answers or an application on the company site,
+            // and the owner applies by hand.
             case VacancyStatus.New:
-                rows.Add([Btn("✍️ Написати відгук", Cb.Draft(v.Id)), Btn("⏭ Пропустити", Cb.SetStatus(v.Id, "sk"))]);
+                rows.Add([Btn("✍️ Написати відгук", Cb.Draft(v.Id)), Btn("✅ Я подався", Cb.SetStatus(v.Id, "ap"))]);
+                rows.Add([Btn("⏭ Пропустити", Cb.SetStatus(v.Id, "sk"))]);
                 break;
             case VacancyStatus.Drafted when CanAutoApply(v):
                 rows.Add([Btn("📨 Подати на Djinni", Cb.Apply(v.Id)), Btn("📄 Чернетка", Cb.Draft(v.Id))]);
+                rows.Add([Btn("✅ Я подався сам", Cb.SetStatus(v.Id, "ap")), Btn("⏭ Пропустити", Cb.SetStatus(v.Id, "sk"))]);
                 break;
             case VacancyStatus.Drafted:
                 rows.Add([Btn("📄 Чернетка", Cb.Draft(v.Id)), Btn("✅ Я подався", Cb.SetStatus(v.Id, "ap"))]);
+                rows.Add([Btn("⏭ Пропустити", Cb.SetStatus(v.Id, "sk"))]);
                 break;
             case VacancyStatus.Applied or VacancyStatus.Replied:
                 rows.Add([Btn("🗓 Співбесіда", Cb.SetStatus(v.Id, "iv")), Btn("❌ Відмова", Cb.SetStatus(v.Id, "rj"))]);
@@ -187,6 +192,19 @@ public static class JobViews
         return Rows(rows);
     }
 
+    public static string RefreshResultView(RefreshResult r)
+    {
+        var sb = new StringBuilder($"✅ <b>Перевірив {Plural(r.Checked, "вакансію", "вакансії", "вакансій")}</b>\n\n");
+        sb.AppendLine($"🔒 Закриті на Djinni: {r.Closed}");
+        sb.AppendLine($"⌛ Застарілі (LinkedIn/DOU, які не перевірити): {r.Stale}");
+        sb.AppendLine($"🆕 Лишились актуальні: {r.Kept}");
+        if (r.Failed > 0)
+            sb.AppendLine($"⚠️ Не відкрились: {r.Failed} (лишив як є, спробую наступного разу)");
+        if (r.Closed + r.Stale > 0)
+            sb.Append("\nПрибрані лежать в «🗄 Архів», звідти їх можна повернути.");
+        return sb.ToString();
+    }
+
     /// <summary>Djinni vacancies can be submitted by the bot; other boards are applied to by hand.</summary>
     public static bool CanAutoApply(Vacancy v) => v.Source == DjinniMailParser.Source && !v.IsInactive;
 
@@ -210,6 +228,7 @@ public static class JobViews
             ApplyOutcome.NotAvailable => $"🚫 Подати не вийшло: {Escape(result.Detail ?? "вакансія неактивна")}.",
             ApplyOutcome.SessionExpired => "🔑 <b>Сесія Djinni закінчилась</b>, відгук не надіслано.\n\nОнови її: <code>./scripts/connect-djinni.ps1</code>. Поки що можна вручну: текст — у «📄 Чернетка».",
             ApplyOutcome.Rejected => $"⚠️ <b>Djinni не прийняв відгук</b>: {Escape(result.Detail ?? "помилка у формі")}\n\nСпробуй вручну: «🔗 Відкрити вакансію».",
+            ApplyOutcome.NeedsManual => $"✋ <b>Тут треба руками</b>: {Escape(result.Detail ?? "форма відгуку нестандартна")}.\n\nТекст відгуку — у «📄 Чернетка». Подайся на сайті й натисни «✅ Я подався сам».",
             _ => $"⚠️ <b>Не вдалося подати</b>: {Escape(result.Detail ?? "невідома помилка")}\n\nНічого не надіслано повторно. Перевір чати на Djinni або подайся вручну."
         };
     }
@@ -220,7 +239,11 @@ public static class JobViews
         if (result.InboxUrl is { } inbox)
             rows.Add([Url("💬 Чат на Djinni", inbox)]);
         if (result.Outcome is not (ApplyOutcome.Applied or ApplyOutcome.AlreadyApplied))
+        {
             rows.Add([Url("🔗 Відкрити вакансію", v.Url), Btn("📄 Чернетка", Cb.Draft(v.Id))]);
+            if (result.Outcome != ApplyOutcome.NotAvailable)
+                rows.Add([Btn("✅ Я подався сам", Cb.SetStatus(v.Id, "ap"))]);
+        }
         rows.Add([Btn("⬅️ До вакансії", Cb.Vacancy(v.Id))]);
         return Rows(rows);
     }

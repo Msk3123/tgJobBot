@@ -30,6 +30,7 @@ public sealed class MailPoller(
     private DateTimeOffset _lastMail = DateTimeOffset.MinValue;
     private DateTimeOffset _lastFeeds = DateTimeOffset.MinValue;
     private DateTimeOffset _lastFollowUps = DateTimeOffset.MinValue;
+    private DateOnly _lastRefreshDay;
     private (string Message, DateTimeOffset At)? _lastReportedError;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -51,7 +52,9 @@ public sealed class MailPoller(
             {
                 await TickAsync(owner, stoppingToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            // An HttpClient timeout is a TaskCanceledException too; only a real shutdown may end the loop.
+            // (On 2026-11-29 a Gmail timeout escaped here, stopped the host and Docker restarted the bot.)
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogError(ex, "Mail poller tick failed");
                 errors.Record("пошта/дайджест", ex);
@@ -83,6 +86,7 @@ public sealed class MailPoller(
         }
 
         await SendFollowUpsIfDueAsync(owner, ct);
+        await RefreshIfDueAsync(ct);
         await SendDigestIfDueAsync(owner, ct);
     }
 
@@ -116,6 +120,19 @@ public sealed class MailPoller(
             vacancy.FollowUpRemindedAt = now;
             await vacancies.SaveChangesAsync(ct);
         }
+    }
+
+    /// <summary>Once a day from 08:00 (Kyiv), before the 09:00 digest: closed and stale vacancies leave the inbox.</summary>
+    private async Task RefreshIfDueAsync(CancellationToken ct)
+    {
+        var local = KyivTime.ToKyiv(clock.UtcNow);
+        var today = DateOnly.FromDateTime(local.DateTime);
+        if (local.Hour < 8 || _lastRefreshDay == today)
+            return;
+        _lastRefreshDay = today;
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<VacancyRefresher>().RefreshAsync(ct);
     }
 
     private async Task SendDigestIfDueAsync(long owner, CancellationToken ct)

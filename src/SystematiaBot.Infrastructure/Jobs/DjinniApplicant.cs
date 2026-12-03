@@ -76,7 +76,10 @@ public sealed class DjinniApplicant(IHttpClientFactory httpFactory, IOptions<Dji
 
             var page = DjinniApplyPage.Parse(await pageResponse.Content.ReadAsStringAsync(ct));
             if (page.Problem is { } problem)
+            {
+                logger.LogInformation("Djinni apply #{Id}: not submitted, {Outcome} ({Detail})", vacancy.Id, problem.Outcome, problem.Detail);
                 return problem;
+            }
 
             // Django pairs the form token with a csrftoken cookie set on this response (absent if tokens live in the session).
             var csrfCookie = CsrfCookie(pageResponse);
@@ -170,8 +173,17 @@ public sealed class DjinniApplyPage
 {
     private readonly List<KeyValuePair<string, string>> _fields = [];
 
+    /// <summary>Fields of the standard form; anything else (screening questions) needs the owner's own answers.</summary>
+    private static readonly HashSet<string> KnownFields =
+    [
+        "apply", "message", "save_msg_template", "msg_template_name", "cv_file", "save_profile_cv",
+        "salary_changed", "job_apply", "csrfmiddlewaretoken", "linkedin", "cv_url"
+    ];
+
     public bool LoggedIn { get; private init; }
     public bool HasForm { get; private init; }
+    public string? ExternalApplyUrl { get; private init; }
+    public IReadOnlyList<string> ExtraFields { get; private init; } = [];
     public string? Action { get; private init; }
     public string? FileField { get; private init; }
     public string? InboxUrl { get; private init; }
@@ -183,6 +195,8 @@ public sealed class DjinniApplyPage
     {
         { LoggedIn: false } => new ApplyResult(ApplyOutcome.SessionExpired),
         { HasForm: false, InboxUrl: { } inbox } => new ApplyResult(ApplyOutcome.AlreadyApplied, inbox),
+        { HasForm: false, ExternalApplyUrl: not null } => new ApplyResult(ApplyOutcome.NeedsManual, Detail: "подача на сайті компанії"),
+        { ExtraFields.Count: > 0 } => new ApplyResult(ApplyOutcome.NeedsManual, Detail: "рекрутер просить відповісти на питання у формі"),
         { HasForm: false } => new ApplyResult(ApplyOutcome.NotAvailable, Detail: "на сторінці немає форми відгуку"),
         _ => null
     };
@@ -195,10 +209,22 @@ public sealed class DjinniApplyPage
             .Select(a => a.GetAttribute("href"))
             .FirstOrDefault(h => h is not null && System.Text.RegularExpressions.Regex.IsMatch(h, @"/my/inbox/\d+"));
 
+        // "Відгукнутися" that leads off Djinni: the company takes applications on its own site.
+        var external = document.QuerySelectorAll("a[href^='http']")
+            .FirstOrDefault(a => a.TextContent.Contains("Відгукну", StringComparison.OrdinalIgnoreCase)
+                && Uri.TryCreate(a.GetAttribute("href"), UriKind.Absolute, out var u) && !u.Host.EndsWith("djinni.co", StringComparison.OrdinalIgnoreCase));
+
         var page = new DjinniApplyPage
         {
             LoggedIn = document.QuerySelector("a[href='/logout'], a[href^='/logout?']") is not null,
             HasForm = form is not null,
+            ExternalApplyUrl = external?.GetAttribute("href"),
+            ExtraFields = form?.QuerySelectorAll("input[name], textarea[name], select[name]")
+                .Where(e => e.GetAttribute("type") is not ("hidden" or "submit" or "button"))
+                .Select(e => e.GetAttribute("name")!)
+                .Where(n => !KnownFields.Contains(n))
+                .Distinct()
+                .ToList() ?? [],
             Action = NullIfEmpty(form?.GetAttribute("action")),
             FileField = form?.QuerySelector("input[type=file]")?.GetAttribute("name"),
             InboxUrl = inbox is null ? null : new Uri(new Uri("https://djinni.co"), inbox).ToString(),

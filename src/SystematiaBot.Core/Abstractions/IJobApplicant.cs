@@ -12,6 +12,8 @@ public enum ApplyOutcome
     SessionExpired,
     /// <summary>The board answered with a validation error (required field, etc.).</summary>
     Rejected,
+    /// <summary>The vacancy wants screening answers or an application on the company's own site: the owner applies by hand.</summary>
+    NeedsManual,
     /// <summary>Network error or a page layout the client does not understand.</summary>
     Failed
 }

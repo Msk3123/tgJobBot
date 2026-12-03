@@ -22,7 +22,7 @@ public sealed class FeedSyncService(IEnumerable<IVacancyFeed> feeds, VacancyInta
             {
                 items = await feed.FetchAsync(ct);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 logger.LogWarning("Feed {Source} failed: {Error}", feed.Source, ex.Message);
                 error = $"{feed.Source}: {ex.Message}";

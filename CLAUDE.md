@@ -15,6 +15,9 @@ follow-up reminders. It sends nothing on its own: a Djinni application goes out 
 - Drafts are checked by `SkillGrounding`: the model may not claim technologies the profile does not have.
 - CV tailoring returns ids only (projects, bullets, skill groups); bullet text always comes from the owner's CV JSON.
 - The Djinni session (`Djinni:SessionId`) is a credential: env / user-secrets only, never logged. Apply only after an explicit tap.
+- Djinni MCP (https://djinni.co/mcp, OAuth 2.1 + DCR + PKCE): refresh tokens may rotate, so the current one lives in
+  data/djinni-mcp.json and only the bot itself refreshes it (never from scripts or other tools: that would invalidate the bot's copy).
+  Tool schemas are dumped to data/djinni-mcp-tools.json on start; build tool calls against that file, not guesses.
 - LinkedIn: only canonical `/jobs/view/{id}/` links are stored (tracking links carry personal tokens); job pages are never fetched.
 - Secrets only via `dotnet user-secrets` (project `src/SystematiaBot.Bot`) or env vars / `.env`. Never in code, logs or commits.
 - Code, comments, commits: English. Bot UI and README: Ukrainian.

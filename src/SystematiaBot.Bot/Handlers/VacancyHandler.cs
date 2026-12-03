@@ -35,6 +35,9 @@ public sealed class VacancyHandler(
             return null;
         }
 
+        if (data.Action == "refresh")
+            return await StartRefreshAsync(ctx, ct);
+
         if (data.Id is not { } id || await vacancies.GetAsync(id, ct) is not { } vacancy)
             return "Вакансію не знайдено";
 
@@ -127,12 +130,33 @@ public sealed class VacancyHandler(
         if (page < pages - 1)
             nav.Add(Btn("▶️", Cb.VacancyList(list, page + 1)));
         rows.Add([.. nav]);
+        if (list == "new" && total > 0)
+            rows.Add([Btn("🔄 Прибрати закриті й застарілі", Cb.Refresh)]);
         rows.Add(BackToMenu);
 
         var text = total == 0
             ? $"{JobViews.ListTitle(list)}\n\nПоки порожньо."
             : $"{JobViews.ListTitle(list)}: {total}" + (pages > 1 ? $" · сторінка {page + 1}/{pages}" : "");
         await ui.ShowAsync(ctx, text, Rows(rows), ct);
+    }
+
+    /// <summary>
+    /// Checks every open vacancy: Djinni pages are opened to see whether the posting is closed,
+    /// LinkedIn/DOU ones (which the bot cannot check) are archived after Jobs:StaleDays.
+    /// </summary>
+    private async Task<string?> StartRefreshAsync(ChatContext ctx, CancellationToken ct)
+    {
+        if (jobs.IsRunning(ctx.ChatId, "refresh"))
+            return "Вже перевіряю…";
+
+        var progress = await ui.StartProgressAsync(ctx, "⏳ Перевіряю, які вакансії ще відкриті… (кілька секунд на кожну з Djinni)", ct);
+        jobs.TryStart(ctx.ChatId, "refresh", async jobCt =>
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var result = await scope.ServiceProvider.GetRequiredService<VacancyRefresher>().RefreshAsync(jobCt);
+            await progress.CompleteAsync(JobViews.RefreshResultView(result), Rows([Btn("🆕 Нові вакансії", Cb.VacancyList("new"))], BackToMenu), jobCt);
+        });
+        return null;
     }
 
     private async Task<string?> StartDraftAsync(ChatContext ctx, int vacancyId, CancellationToken ct)

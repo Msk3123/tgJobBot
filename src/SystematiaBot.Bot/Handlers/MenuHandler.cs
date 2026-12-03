@@ -24,6 +24,7 @@ public sealed class MenuHandler(
     IMailbox mailbox,
     FeedSyncService feeds,
     IEnumerable<IJobApplicant> applicants,
+    SystematiaBot.Infrastructure.DjinniMcp.DjinniMcpClient djinniMcp,
     ILlmUsageRepository usage,
     LlmBudgetGuard llm,
     IOptions<OpenAiOptions> openAiOptions,
@@ -130,6 +131,13 @@ public sealed class MenuHandler(
             ? $"RSS (Djinni, DOU): остання вдала перевірка {(settings.LastFeedSyncAt is { } feedAt ? JobViews.Date(feedAt) : "—")}"
             : "RSS: вимкнено (порожні Jobs:DjinniFeeds і Jobs:DouFeeds)");
         sb.AppendLine($"CV: {(string.IsNullOrWhiteSpace(settings.CvJson) ? "не завантажено (/cv)" : "є")}");
+        sb.AppendLine("Djinni MCP: " + (djinniMcp.IsConfigured, djinniMcp.LastTools, djinniMcp.LastError) switch
+        {
+            (false, _, _) => "не підключено (scripts/connect-djinni-mcp.ps1)",
+            (true, { } tools, null) => $"✅ підключено, інструментів: {tools.Count}",
+            (true, _, { } mcpError) => $"⚠️ {Escape(mcpError)}",
+            _ => "підключено, перевіряю…"
+        });
         foreach (var applicant in applicants)
         {
             var session = await applicant.CheckSessionAsync(ct);

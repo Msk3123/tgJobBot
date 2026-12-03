@@ -27,6 +27,9 @@ public sealed class JobOptions
     /// </summary>
     public bool DouEnabled { get; set; } = true;
 
+    /// <summary>LinkedIn and DOU postings cannot be checked for being closed, so they leave the inbox after this many days.</summary>
+    public int StaleDays { get; set; } = 21;
+
     public int FeedPollMinutes { get; set; } = 30;
 
     /// <summary>The prefilter skips vacancies asking for more experience than this, without an LLM call.</summary>

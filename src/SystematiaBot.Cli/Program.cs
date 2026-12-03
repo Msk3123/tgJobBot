@@ -8,12 +8,17 @@ using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using SystematiaBot.Core.Jobs;
 using SystematiaBot.Infrastructure.Cv;
+using SystematiaBot.Infrastructure.DjinniMcp;
 using SystematiaBot.Infrastructure.Gmail;
 
 // gmail-auth: one-time Gmail authorization for the bot.
 //   dotnet run --project src/SystematiaBot.Cli -- gmail-auth --client-id <id> --client-secret <secret>
 // Opens Google's consent page, receives the code on a loopback port and prints the refresh token
 // that goes into the server's Gmail__RefreshToken. Nothing is written to disk.
+//
+// djinni-auth: connects the bot to Djinni's official MCP server (OAuth 2.1 with dynamic client registration + PKCE).
+//   dotnet run --project src/SystematiaBot.Cli -- djinni-auth
+// Prints DjinniMcp__ClientId and DjinniMcp__RefreshToken for the server. scripts/connect-djinni-mcp.ps1 does it all.
 //
 // cv-pdf: renders a CV JSON exactly as the bot will, to check the layout before uploading it.
 //   dotnet run --project src/SystematiaBot.Cli -- cv-pdf <cv.json> [out.pdf]
@@ -23,11 +28,15 @@ Console.OutputEncoding = Encoding.UTF8;
 if (args is ["cv-pdf", ..])
     return RenderCv(args[1..]);
 
+if (args is ["djinni-auth", ..])
+    return await DjinniAuthAsync();
+
 if (args.Length == 0 || args[0] != "gmail-auth")
 {
     Console.WriteLine("Usage: SystematiaBot.Cli gmail-auth --client-id <id> --client-secret <secret>");
     Console.WriteLine("       (or set Gmail:ClientId / Gmail:ClientSecret via user-secrets or env Gmail__ClientId / Gmail__ClientSecret)");
     Console.WriteLine("       SystematiaBot.Cli cv-pdf <cv.json> [out.pdf]");
+    Console.WriteLine("       SystematiaBot.Cli djinni-auth");
     return 1;
 }
 
@@ -173,3 +182,113 @@ static int RenderCv(string[] args)
     Console.WriteLine($"{output}: {cv.Projects.Count} проєкти, {cv.Projects.Sum(p => p.Bullets.Count)} пунктів");
     return 0;
 }
+
+static async Task<int> DjinniAuthAsync()
+{
+    var port = FreePort();
+    var redirectUri = $"http://127.0.0.1:{port}/callback";
+    using var http = new HttpClient();
+    http.DefaultRequestHeaders.UserAgent.ParseAdd("JobHunterBot/1.0 (personal job search assistant)");
+
+    string clientId;
+    try
+    {
+        // A new client per authorization, like Claude Code or Cursor do: the redirect URI includes this run's port.
+        clientId = await DjinniMcpOAuth.RegisterClientAsync(http, redirectUri, CancellationToken.None);
+    }
+    catch (DjinniMcpAuthException ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        return 1;
+    }
+
+    var (verifier, challenge) = DjinniMcpOAuth.CreatePkce();
+    var state = DjinniMcpOAuth.CreateState();
+    var url = DjinniMcpOAuth.BuildAuthorizeUrl(clientId, redirectUri, state, challenge);
+
+    using var listener = new HttpListener();
+    listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+    listener.Start();
+
+    Console.WriteLine("1) Відкрий у браузері, увійди в Djinni (особистий акаунт) і натисни «Дозволити»:\n");
+    Console.WriteLine(url + "\n");
+    Console.WriteLine($"   На сторінці дозволу має бути адреса повернення http://127.0.0.1:{port}/callback — це цей термінал.\n");
+    TryOpenBrowser(url);
+    Console.WriteLine("2) Чекаю на відповідь Djinni (5 хвилин)…");
+
+    var contextTask = listener.GetContextAsync();
+    if (await Task.WhenAny(contextTask, Task.Delay(TimeSpan.FromMinutes(5))) != contextTask)
+    {
+        Console.Error.WriteLine("Час вийшов.");
+        return 1;
+    }
+
+    var context = await contextTask;
+    var query = System.Web.HttpUtility.ParseQueryString(context.Request.Url?.Query ?? "");
+    var ok = query["error"] is null && query["state"] == state && !string.IsNullOrEmpty(query["code"]);
+    await Respond(context, ok ? "✅ Готово. Можна закрити цю вкладку і повернутись у термінал." : "❌ Помилка авторизації. Подивись термінал.");
+    listener.Stop();
+
+    if (query["error"] is { } error)
+    {
+        Console.Error.WriteLine($"Djinni повернув помилку: {error} {query["error_description"]}");
+        return 1;
+    }
+
+    if (query["state"] != state)
+    {
+        Console.Error.WriteLine("state не збігається — відповідь відхилено.");
+        return 1;
+    }
+
+    DjinniMcpToken token;
+    try
+    {
+        token = await DjinniMcpOAuth.ExchangeCodeAsync(http, clientId, query["code"]!, verifier, redirectUri, CancellationToken.None);
+    }
+    catch (DjinniMcpAuthException ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        return 1;
+    }
+
+    if (string.IsNullOrEmpty(token.RefreshToken))
+    {
+        Console.Error.WriteLine("Djinni не видав refresh token: без нього бот втратить доступ за годину. Напиши мені, розберемось.");
+        return 1;
+    }
+
+    // Only the access token is used here: touching the refresh token could rotate it before the bot gets it.
+    var server = await ProbeMcpAsync(http, token.AccessToken);
+    Console.WriteLine($"\n✅ Djinni MCP: {server}");
+    Console.WriteLine($"   Права: {token.Scope ?? DjinniMcpOAuth.Scopes}\n");
+    Console.WriteLine("3) Додай на сервері в .env (це ключ до твого акаунта Djinni — нікому не показуй і не коміть):\n");
+    Console.WriteLine($"DjinniMcp__ClientId={clientId}");
+    Console.WriteLine($"DjinniMcp__RefreshToken={token.RefreshToken}");
+    return 0;
+}
+
+static async Task<string> ProbeMcpAsync(HttpClient http, string accessToken)
+{
+    try
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, DjinniMcpOAuth.Resource)
+        {
+            Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"job-hunter-cli","version":"1.0"}}}""", Encoding.UTF8, "application/json")
+        };
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Accept.ParseAdd("text/event-stream");
+        using var response = await http.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+        var json = body.Contains("data:") ? string.Join("", body.Split('\n').Where(l => l.StartsWith("data:")).Select(l => l[5..])) : body;
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var info = doc.RootElement.GetProperty("result").GetProperty("serverInfo");
+        return $"підключено до {info.GetProperty("name").GetString()} {(info.TryGetProperty("version", out var v) ? v.GetString() : "")}";
+    }
+    catch (Exception ex)
+    {
+        return $"токен отримано, але перевірка не пройшла ({ex.Message}) — бот спробує сам";
+    }
+}
+

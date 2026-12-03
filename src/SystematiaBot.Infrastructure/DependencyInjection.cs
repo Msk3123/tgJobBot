@@ -2,9 +2,12 @@ using System.Net;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using SystematiaBot.Core.Abstractions;
 using SystematiaBot.Core.Jobs;
 using SystematiaBot.Infrastructure.Cv;
+using SystematiaBot.Infrastructure.DjinniMcp;
 using SystematiaBot.Infrastructure.Gmail;
 using SystematiaBot.Infrastructure.Jobs;
 using SystematiaBot.Infrastructure.Llm;
@@ -80,6 +83,25 @@ public static class DependencyInjection
         services.AddScoped<VacancyIntake>();
         services.AddScoped<MailSyncService>();
         services.AddScoped<FeedSyncService>();
+        services.AddScoped<VacancyRefresher>();
+        return services;
+    }
+
+    /// <summary>Djinni's official MCP server: OAuth tokens in data/djinni-mcp.json, one client for the whole bot.</summary>
+    public static IServiceCollection AddDjinniMcp(this IServiceCollection services, IConfiguration configuration, string dataDirectory)
+    {
+        services.Configure<DjinniMcpOptions>(configuration.GetSection(DjinniMcpOptions.Section));
+        services.AddHttpClient(DjinniMcpClient.HttpClientName, c =>
+        {
+            c.Timeout = TimeSpan.FromSeconds(60);
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("JobHunterBot/1.0 (personal job search assistant)");
+        });
+        services.AddSingleton(sp => new DjinniMcpTokenStore(
+            sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<IOptions<DjinniMcpOptions>>(),
+            Path.Combine(dataDirectory, "djinni-mcp.json"),
+            sp.GetRequiredService<ILogger<DjinniMcpTokenStore>>()));
+        services.AddSingleton<DjinniMcpClient>();
         return services;
     }
 
