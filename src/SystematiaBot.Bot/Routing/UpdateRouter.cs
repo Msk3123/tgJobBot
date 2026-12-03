@@ -137,6 +137,9 @@ public sealed partial class UpdateRouter(
             case "/cv":
                 await cv.ShowAsync(ctx, ct);
                 return;
+            case "/market":
+                await menu.StartMarketSnapshotAsync(ctx, ct);
+                return;
             case "/cancel":
                 state.Reset(ctx.ChatId);
                 var cancelled = jobs.Cancel(ctx.ChatId);

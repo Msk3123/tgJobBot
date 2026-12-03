@@ -157,6 +157,7 @@ LinkedIn → Jobs → пошук «.NET Developer» (або «C# Developer»), �
 | `/profile` | Профіль кандидата |
 | `/cv` | CV: базовий PDF, завантаження нового `.json`, шаблон |
 | `/status` | Gmail, RSS, токени й витрати по моделях за день і місяць, остання помилка |
+| `/market` | Знімок ринку з Djinni MCP: junior .NET, C# і AI-вакансії з описами → `data/market/*.json` (для аналізу вимог) |
 
 ## Розробка
 

@@ -104,6 +104,7 @@ public static class DependencyInjection
             sp.GetRequiredService<ILogger<DjinniMcpTokenStore>>()));
         services.AddSingleton<DjinniMcpClient>();
         services.AddSingleton<IDjinniBoard, DjinniMcpBoard>();
+        services.AddSingleton<DjinniMarketSnapshot>();
 
         // «Для мене» from Djinni's own matching, next to the RSS feeds; empty until the account is connected.
         services.AddSingleton<IVacancyFeed, DjinniMcpFeed>();

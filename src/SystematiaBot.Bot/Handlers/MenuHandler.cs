@@ -25,6 +25,8 @@ public sealed class MenuHandler(
     FeedSyncService feeds,
     IEnumerable<IJobApplicant> applicants,
     SystematiaBot.Infrastructure.DjinniMcp.DjinniMcpClient djinniMcp,
+    SystematiaBot.Infrastructure.DjinniMcp.DjinniMarketSnapshot market,
+    AppPaths paths,
     ILlmUsageRepository usage,
     LlmBudgetGuard llm,
     IOptions<OpenAiOptions> openAiOptions,
